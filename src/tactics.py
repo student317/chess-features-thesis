@@ -234,9 +234,12 @@ def detect_capture_attacked_more(board, move, **ctx) -> Optional[Detection]:
 def detect_defend_threatened_piece(board, move, **ctx) -> Optional[Detection]:
     """2. Defending a piece that would otherwise be captured.
     Before the move one of our pieces X is threatened (the opponent can
-    capture it and win material). The move is not a capture, X stays where
-    it is, afterwards X is no longer threatened, and the moved piece now
-    defends X (it did not before)."""
+    capture it and win material). The move is not a capture and afterwards
+    X is no longer threatened, in one of two ways (details['how']):
+      protect    X stays, and the moved piece now defends X (it did not before)
+      move_away  X itself is the moved piece and lands on a square where it is
+                 not threatened (not for the king)
+    Not implemented: answering with a counter-threat (c)."""
     mover = board.piece_at(move.from_square)
     me, opp = mover.color, not mover.color
     if board.is_capture(move):
@@ -248,12 +251,17 @@ def detect_defend_threatened_piece(board, move, **ctx) -> Optional[Detection]:
     after.push(move)
     for s in sorted(before):
         if s == move.from_square:
-            continue                                   # the piece itself moved away: not a defence
+            if mover.piece_type != chess.KING and _see_square(after, move.to_square, opp) <= 0:
+                return Detection(DEFEND_THREATENED,
+                                 f"moves the threatened piece away from {chess.square_name(s)}",
+                                 {"how": "move_away", "protected_square": chess.square_name(move.to_square)},
+                                 [(move.from_square, move.to_square)])
+            continue
         if _see_square(after, s, opp) > 0:
             continue                                   # still threatened
         if move.to_square in after.attackers(me, s) and move.from_square not in board.attackers(me, s):
             return Detection(DEFEND_THREATENED, f"protects the threatened piece on {chess.square_name(s)}",
-                             {"protected_square": chess.square_name(s)}, [(move.to_square, s)])
+                             {"how": "protect", "protected_square": chess.square_name(s)}, [(move.to_square, s)])
     return None
 
 
@@ -264,6 +272,8 @@ def detect_double_attack(board, move, min_victim: int = 1, **ctx) -> Optional[De
     check with this piece) or an enemy piece it could capture with a good
     capture (labels of capture_labels). The forking piece must be safe
     (not attacked, or defended and attacked only by more valuable pieces).
+    Only NEW targets count: a piece that one of our pieces could already capture
+    with a good capture before the move is not a target of the double attack.
     'Important square' targets are NOT implemented."""
     mover = board.piece_at(move.from_square)
     if mover.piece_type == chess.KING or board.is_castling(move):
@@ -280,6 +290,8 @@ def detect_double_attack(board, move, min_victim: int = 1, **ctx) -> Optional[De
     for t in after.attacks(to):
         p = after.piece_at(t)
         if p is not None and p.color == opp and p.piece_type != chess.KING:
+            if any(capture_labels(board, a, t, min_victim) for a in board.attackers(me, t)):
+                continue                               # already attacked before the move: not a NEW target
             labels = capture_labels(after, to, t, min_victim)
             if labels:
                 targets.append((chess.piece_name(p.piece_type), t, sorted(labels)))

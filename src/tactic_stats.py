@@ -326,12 +326,12 @@ def show_review(sample: pd.DataFrame, kind: str = "missed", size: int = 280) -> 
     from IPython.display import HTML, display
     import chess.svg
     from tactics_inspect import BLUE, RED, _cell, inspect_move
-    for r in sample.itertuples():
+    for k, r in enumerate(sample.itertuples(), 1):
         link = getattr(r, "lichess_link", "") or ""
-        head = f"game_id {r.game_id}, ply {r.ply}, Elo {r.player_elo}  {link}"
+        head = f"#{k} | game_id {r.game_id}, ply {r.ply}, Elo {r.player_elo}  {link}"
         display(HTML(f"<div style='margin-top:14px;font-family:monospace'><b>{head}</b></div>"))
         if kind == "missed":
-            inspect_move(r.fen, r.best_move, size=size, pv=r.pv_best.split() if r.pv_best else None,
+            inspect_move(r.fen, r.best_move, size=size, number=k, pv=r.pv_best.split() if r.pv_best else None,
                          best_cp=r.best_cp, second_cp=r.second_cp)
             continue
         b0 = chess.Board(r.fen)
@@ -339,11 +339,11 @@ def show_review(sample: pd.DataFrame, kind: str = "missed", size: int = 280) -> 
         cap = (f"<b>1) the mistake</b>: played {b0.san(played)} (red), best was {b0.san(best)} (blue)")
         arrows = [chess.svg.Arrow(best.from_square, best.to_square, color=BLUE),
                   chess.svg.Arrow(played.from_square, played.to_square, color=RED)]
-        cells = [_cell(b0, arrows, cap, "#c02020", size)]
+        cells = [_cell(b0, arrows, cap, "#c02020", size, top=f"#{k}: the mistake")]
         b = b0.copy(stack=False)
         b.push(played)
         if r.opp_reply:
-            _, cell2 = inspect_move(b.fen(), r.opp_reply, size=size, html_only=True,
+            _, cell2 = inspect_move(b.fen(), r.opp_reply, size=size, html_only=True, number=k,
                                     pv=r.opp_pv.split() if r.opp_pv else None,
                                     best_cp=None if pd.isna(r.opp_cp) else r.opp_cp)
             cells.append(cell2)
