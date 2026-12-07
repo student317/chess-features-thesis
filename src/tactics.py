@@ -541,7 +541,8 @@ def detect_elimination_of_defence(board, move, pv: Optional[list] = None, **ctx)
     Sub-kinds, in this order:
       capture_defender  the first move captures a defender of T
       lure              the opponent's reply is a defender of T capturing our
-                        first piece (sacrifice / exchange)
+                        first piece (sacrifice / exchange), or our first move is
+                        a CHECK and the defender (the king) has to step away
       chase             the first move attacks a defender of T and the reply
                         moves it away
       other             defenders were reduced in another way"""
@@ -576,8 +577,8 @@ def detect_elimination_of_defence(board, move, pv: Optional[list] = None, **ctx)
         return None
     if m1.to_square in defenders_before:
         kind = "capture_defender"
-    elif r1.from_square in defenders_before and r1.to_square == m1.to_square:
-        kind = "lure"
+    elif r1.from_square in defenders_before and (r1.to_square == m1.to_square or b1.is_check()):
+        kind = "lure"          # the defender takes our piece, or our CHECK forces the defender (the king) away
     elif r1.from_square in defenders_before and r1.from_square in b1.attacks(m1.to_square):
         kind = "chase"
     else:

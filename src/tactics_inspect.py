@@ -111,9 +111,16 @@ def _arrows(move, detection=None, pv=None):
     return arrows
 
 
-def _cell(board, arrows, caption, color, size, top=""):
-    """top = text ABOVE the board (e.g. the names of the detected tactics)."""
+def _cell(board, arrows, caption, color, size, top="", img=False):
+    """top = text ABOVE the board (e.g. the names of the detected tactics).
+    img=True: the board is a base64 <img> inside a table cell (no inline <svg>, no style
+    attributes) - this is what survives the HTML sanitiser of Jupyter markdown cells."""
     svg = chess.svg.board(board, arrows=arrows, size=size)
+    if img:
+        import base64
+        b64 = base64.b64encode(svg.encode("utf-8")).decode("ascii")
+        return (f"<td align='center' valign='top'><b>{top}</b><br>"
+                f"<img src='data:image/svg+xml;base64,{b64}' width='{size}'><br>{caption}</td>")
     head = f"<div style='font-size:13px;font-weight:bold;color:#1a4fa0'>{top}</div>" if top else ""
     return (f"<div style='margin:6px;text-align:center;max-width:{size + 20}px'>{head}{svg}"
             f"<div style='font-size:12px;color:{color}'>{caption}</div></div>")
@@ -190,7 +197,7 @@ def check_see(cases: list) -> pd.DataFrame:
     return df
 
 
-def inspect_move(fen: str, uci: str, size: int = 300, html_only: bool = False, number=None, **ctx):
+def inspect_move(fen: str, uci: str, size: int = 300, html_only: bool = False, number=None, img: bool = False, **ctx):
     """Run ALL detectors for `uci` on `fen` and draw the board. ctx may
     hold pv (list of UCI strings), best_cp, second_cp, opp_reply (UCI).
     html_only=True: do not display, return (found, html_of_the_board) so that
@@ -213,7 +220,7 @@ def inspect_move(fen: str, uci: str, size: int = 300, html_only: bool = False, n
     top = ", ".join(d.tactic for d in found) or "no tactic recognised"
     if number is not None:
         top = f"#{number}: {top}"
-    cell = _cell(board, arrows, f"best move {san}: {names}", "#222222", size, top=top)
+    cell = _cell(board, arrows, f"best move {san}: {names}", "#222222", size, top=top, img=img)
     if html_only:
         return found, cell
     display(HTML(cell))
