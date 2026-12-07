@@ -224,7 +224,7 @@ def build_all(main_csv: str, enriched_csv: str, registry_csv: str, out_dir: str,
         buttons = []
         for start in range(1, n + 1, 25):
             buttons.append(" ".join(f"[{j}](#{kind}-{tactic}-{j})" for j in range(start, min(start + 24, n) + 1)))
-        head = [nav, "", "# Contents", "",
+        head = [nav, "",
                 f"## {kind} {tactic}", "",
                 f"**{total}** mistakes in the data; this notebook shows {n}"
                 + ("" if n == total else f" (random sample, seed {seed})") + ".",
@@ -235,7 +235,7 @@ def build_all(main_csv: str, enriched_csv: str, registry_csv: str, out_dir: str,
         cells = [_md("\n".join(head))]
         for k, r in enumerate(rows.itertuples(), 1):
             pc = _position_cell(r, kind, tactic, k, size)
-            pc[1] = _md("**Notes:** \n\n" + f"[back to contents](#Contents) - [INDEX](00_index.ipynb) - {next_l}")
+            pc[1] = _md("**Notes:** \n\n" + f"[back to the top](#{kind}-{tactic}) - [INDEX](00_index.ipynb) - {next_l}")
             cells.extend(pc)
         _write_nb(cells, os.path.join(out_dir, files[i]))
         written.append(files[i])
