@@ -23,7 +23,12 @@ data/*.xlsx
 !data/analysed_games.csv
 !data/critical_positions.csv
 !data/critical_tacticsnew.csv
+!data/critical_tactics_step3new.csv
 !data/unforced_errors_equal.csv
+!data/unforced_errors_equalnew.csv
 !data/review_sample_missed.csv
-!data/tactic_length_5.csv
+!data/tactic_length_*.csv
 !data/classified_positions.csv
+
+# scratch folder
+SMIETNIK/

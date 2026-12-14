@@ -119,12 +119,12 @@ def plot_cooccurrence(df: pd.DataFrame, col: str = "missed_tactics", normalise: 
 # ---------------------------------------------------------------------------
 
 def _length_group(s: pd.Series, cap: int = 3) -> pd.Series:
-    x = pd.to_numeric(s, errors="coerce")
+    x = pd.to_numeric(s, errors="coerce").replace(0, 1)   # 0 = noise at the re-check of a critical position -> 1
     return x.map(lambda v: np.nan if pd.isna(v) else (f"{cap}+" if v >= cap else str(int(v))))
 
 
 def length_distribution(df: pd.DataFrame, by: str = None, cap: int = 3) -> pd.DataFrame:
-    """Share of positions per tactic length (0, 1, 2, 3+), optionally per `by`
+    """Share of positions per tactic length (1, 2, 3+), optionally per `by`
     column (e.g. 'missed_primary' or 'elo_bin'), with 95% CI."""
     d = df.copy()
     d["len_group"] = _length_group(d["tactic_length"], cap)

@@ -67,3 +67,19 @@ je dokładnie tym samym wzorcem, bez ruszania reszty pipeline'u.
    korelacje (przykłady są w notebooku, sekcja 3).
 4. Jak pipeline i wstępne wyniki stoją stabilnie - rozbudowa o kolejne
    cechy i większy zbiór danych.
+
+## Analiza taktyk (stan: krok 3)
+
+Potok: PGN z Lichessa -> pozycje krytyczne (Stockfish, jeden dobry ruch) -> detektory taktyk -> klasyfikacja
+(missed / allowed), właściciel i długość taktyki, błędy niewymuszone -> statystyki i próbki do przeglądu.
+
+| plik | co robi |
+|---|---|
+| `src/critical.py` | pozycje krytyczne |
+| `src/tactics.py` | detektory taktyk (stare i z kroku 3: obrona przed pinem, wymuszony remis, obrona przed podwójnym atakiem, x-ray, uwięzienie, król w kwadracie, pola kluczowe) |
+| `src/enrich.py` | etykiety taktyk dla pozycji krytycznych, długość taktyki, błędy niewymuszone |
+| `src/tactic_stats.py`, `src/tactic_report.py` | statystyki i wykresy |
+| `src/make_review_notebook.py` | notebooki do przeglądu dla promotora |
+| `notebooks/03_tactics.ipynb`, `03b_tactics_step3.ipynb` | definicje i testy detektorów na pozycjach przykładowych |
+| `notebooks/04_tactic_analysis.ipynb` | liczenie etykiet na danych i wyniki |
+| `notebooks/generate_review.ipynb` | generowanie `review_step3/` |

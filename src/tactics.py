@@ -57,6 +57,13 @@ ELIMINATION = "elimination_of_defence"
 FORCED_MATE = "forced_mate"
 DISCOVERED_ATTACK = "discovered_attack"
 DEFEND_AGAINST_MATE = "defend_against_mate"
+DEFEND_AGAINST_PIN = "defend_against_pin"   # step 3
+FORCED_DRAW = "forced_draw"                   # step 3
+DEFEND_AGAINST_DOUBLE = "defend_against_double_attack"   # step 3
+X_RAY = "x_ray"                               # step 3
+TRAPPING = "trapping"                         # step 3
+KING_IN_SQUARE = "king_in_square"             # step 3 (K+P vs K)
+KEY_SQUARES = "key_squares"                   # step 3 (K+P vs K)
 
 
 @dataclass
@@ -265,16 +272,38 @@ def detect_defend_threatened_piece(board, move, **ctx) -> Optional[Detection]:
     return None
 
 
+def _square_fork(after: chess.Board, me: bool, frm: int, t: int) -> list:
+    """The 'important square' idea: what would the piece on `frm` attack AFTER capturing on `t`
+    (the capture is played for `me`, whatever the turn on `after` is)? Returns the
+    targets [(kind, square)] of the capturing piece on `t`, or [] when fewer than
+    two (king included) - i.e. the capture is itself a fork (e.g. Nxc2+ hitting
+    the king and the rook a1)."""
+    c = after.copy(stack=False)
+    c.turn = me
+    try:
+        c.push(chess.Move(frm, t))
+    except Exception:
+        return []
+    if c.piece_at(t) is None or c.piece_at(t).color != me:
+        return []
+    tg = _fork_targets(c, t)
+    if not any(k == "king" for k, _ in tg):          # only royal forks (check + a piece) count as a square
+        return []
+    return tg if len(tg) >= 2 else []
+
+
 def detect_double_attack(board, move, min_victim: int = 1, **ctx) -> Optional[Detection]:
     """5. Double attack (fork).
     After the move the moved piece (not the king) attacks at least two
     'targets', where a target is either the enemy king (the move gives
-    check with this piece) or an enemy piece it could capture with a good
-    capture (labels of capture_labels). The forking piece must be safe
+    check with this piece), an enemy piece it could capture with a good
+    capture (labels of capture_labels), or an IMPORTANT SQUARE: an attacked
+    enemy piece on a square where the capture itself is a fork with check
+    (e.g. Nd4 attacks the pawn c2, and Nxc2+ hits the king e1 and the rook a1;
+    details['square_forks']). The forking piece must be safe
     (not attacked, or defended and attacked only by more valuable pieces).
     Only NEW targets count: a piece that one of our pieces could already capture
-    with a good capture before the move is not a target of the double attack.
-    'Important square' targets are NOT implemented."""
+    with a good capture before the move is not a target of the double attack."""
     mover = board.piece_at(move.from_square)
     if mover.piece_type == chess.KING or board.is_castling(move):
         return None
@@ -285,6 +314,7 @@ def detect_double_attack(board, move, min_victim: int = 1, **ctx) -> Optional[De
     if not _is_safe_piece(after, to):
         return None
     targets = []
+    square_forks = {}
     if after.is_check() and to in after.checkers():
         targets.append(("king", after.king(opp), []))
     for t in after.attacks(to):
@@ -293,13 +323,28 @@ def detect_double_attack(board, move, min_victim: int = 1, **ctx) -> Optional[De
             if any(capture_labels(board, a, t, min_victim) for a in board.attackers(me, t)):
                 continue                               # already attacked before the move: not a NEW target
             labels = capture_labels(after, to, t, min_victim)
+            fork = _square_fork(after, me, to, t) if not after.is_check() else []
+            if fork:
+                square_forks[t] = fork
             if labels:
                 targets.append((chess.piece_name(p.piece_type), t, sorted(labels)))
+            elif fork:                                  # not a good capture by itself, but the SQUARE is a fork
+                targets.append((chess.piece_name(p.piece_type), t, ["square_fork"]))
     if len(targets) >= 2:
-        names = ", ".join(f"{n} {chess.square_name(t)}" for n, t, _ in targets)
-        return Detection(DOUBLE_ATTACK, f"attacks {names}",
-                         {"targets": [(n, chess.square_name(t), l) for n, t, l in targets]},
-                         [(to, t) for _, t, _ in targets])
+        def _txt(n, t):
+            s = f"{n} {chess.square_name(t)}"
+            if t in square_forks:
+                nm = ", ".join(f"{k if k == 'king' else chess.piece_name(after.piece_at(q).piece_type)} {chess.square_name(q)}"
+                               for k, q in square_forks[t])
+                s += f" [square {chess.square_name(t)}: the capture forks {nm}]"
+            return s
+        names = ", ".join(_txt(n, t) for n, t, _ in targets)
+        det = {"targets": [(n, chess.square_name(t), l) for n, t, l in targets]}
+        if square_forks:
+            det["square_forks"] = {chess.square_name(t): [("king" if k == "king" else chess.piece_name(after.piece_at(q).piece_type),
+                                                           chess.square_name(q)) for k, q in v]
+                                   for t, v in square_forks.items()}
+        return Detection(DOUBLE_ATTACK, f"attacks {names}", det, [(to, t) for _, t, _ in targets])
     return None
 
 
@@ -664,6 +709,510 @@ def detect_defend_against_mate(board, move, best_cp: Optional[int] = None, secon
 
 
 # ---------------------------------------------------------------------------
+# Step 3 tactics (part A): defending against a pin, forcing a draw
+# ---------------------------------------------------------------------------
+
+def _between(a: int, b: int) -> set:
+    return set(chess.SquareSet(chess.between(a, b)))
+
+
+def detect_defend_against_pin(board, move, **ctx) -> Optional[Detection]:
+    """11. Defending against a pin.
+    Before the move an enemy bishop/rook/queen P pins one of OUR pieces F to
+    a piece B behind it (see _pins_from) AND the pin matters: F can be won
+    (SEE > 0 for the opponent). The move makes the pin harmless, in one of
+    four ways (details['how'], checked in this order):
+      capture_pinner  the move captures P and does not lose material (SEE >= 0)
+      interpose       a piece (not the king) goes between P and F and the pin
+                      is gone; the interposed piece is worth less than F or
+                      it is safe (not attacked, or defended and only attacked
+                      by more valuable pieces)
+      move_away       F itself moves (relative pins only), lands on a square
+                      where it is not lost, protects B, and B is no longer
+                      lost
+      counterattack   the move gives check (by any piece) while the pin stays
+                      on - the opponent has to react to the check first
+    Not implemented: counter-threats other than check."""
+    mover = board.piece_at(move.from_square)
+    me, opp = mover.color, not mover.color
+    lost = _threatened(board, me)
+    if not lost:
+        return None
+    after = None
+    for psq, p in board.piece_map().items():
+        if p.color != opp or p.piece_type not in (chess.BISHOP, chess.ROOK, chess.QUEEN):
+            continue
+        for front_sq, back_sq, kind, df, dr in _pins_from(board, psq):
+            if board.piece_at(front_sq).color != me or front_sq not in lost:
+                continue
+            if after is None:
+                after = board.copy(stack=False)
+                after.push(move)
+            sq_name = chess.square_name
+            det = {"pinner": sq_name(psq), "pinned": sq_name(front_sq), "behind": sq_name(back_sq), "pin": kind}
+            # 1. capture the pinner
+            if move.to_square == psq and see(board, move) >= 0:
+                return Detection(DEFEND_AGAINST_PIN, f"captures the pinning piece on {sq_name(psq)}",
+                                 {**det, "how": "capture_pinner"}, [(move.from_square, psq)])
+            still = [x for x in _pins_from(after, psq) if x[0] == front_sq and x[1] == back_sq] \
+                if after.piece_at(psq) is not None and after.piece_at(psq).color == opp else []
+            # 2. interpose
+            if (move.from_square != front_sq and mover.piece_type != chess.KING and not still
+                    and move.to_square in _between(psq, front_sq)):
+                ok = VALUE[mover.piece_type] < VALUE[board.piece_at(front_sq).piece_type] \
+                    or _is_safe_piece(after, move.to_square)
+                if ok:
+                    return Detection(DEFEND_AGAINST_PIN, f"interposes on {sq_name(move.to_square)}",
+                                     {**det, "how": "interpose"}, [(move.from_square, move.to_square)])
+            # 3. move the pinned piece away and protect the piece behind it
+            if (move.from_square == front_sq and kind == "relative" and not board.is_capture(move)
+                    and _see_square(after, move.to_square, opp) <= 0
+                    and move.to_square in after.attackers(me, back_sq)
+                    and _see_square(after, back_sq, opp) <= 0):
+                return Detection(DEFEND_AGAINST_PIN, "moves the pinned piece away and protects the piece behind it",
+                                 {**det, "how": "move_away"}, [(front_sq, move.to_square), (move.to_square, back_sq)])
+            # 4. counterattack on the king
+            if after.is_check() and still and not board.is_capture(move):
+                return Detection(DEFEND_AGAINST_PIN, "answers the pin with a check (counterattack)",
+                                 {**det, "how": "counterattack"}, [(move.from_square, move.to_square)])
+    return None
+
+
+_SOFT_DRAWS = [   # (stronger side's pieces, weaker side's allowed single piece(s))
+    ("minor", {"B", "N", "P"}),
+    ("R", {"R", "B", "N"}),
+    ("two_minors", {"B", "N"}),
+    ("P", set()),
+    ("Q", {"Q", "RR"}),
+]
+
+
+def _material_key(board: chess.Board, color: bool) -> str:
+    """Non-king material of `color` as a sorted string, e.g. 'BN', 'RR', 'P'."""
+    letters = {chess.PAWN: "P", chess.KNIGHT: "N", chess.BISHOP: "B", chess.ROOK: "R", chess.QUEEN: "Q"}
+    return "".join(sorted(letters[p.piece_type] for p in board.piece_map().values()
+                          if p.color == color and p.piece_type != chess.KING))
+
+
+def insufficient_material_kind(board: chess.Board, drawing_side: bool) -> Optional[str]:
+    """'hard' if neither side can ever mate (python-chess rule), 'soft' if the
+    material matches one of the usual drawn endings of Bart's list (the OPPONENT
+    of `drawing_side` has: one B/N and we only B/N/P; a rook and we R/B/N; two
+    minor pieces and we one B or N; a single pawn and we nothing; a queen and
+    we a queen or two rooks), else None."""
+    if board.is_insufficient_material():
+        return "hard"
+    theirs, ours = _material_key(board, not drawing_side), _material_key(board, drawing_side)
+    if theirs in ("B", "N"):
+        return "soft" if ours in ("B", "N", "P") or ours == "" else None
+    if theirs == "R":
+        return "soft" if ours in ("R", "B", "N") else None
+    if theirs in ("BB", "NN", "BN"):
+        return "soft" if ours in ("B", "N") else None
+    if theirs == "P":
+        return "soft" if ours == "" else None
+    if theirs == "Q":
+        return "soft" if ours in ("Q", "RR") else None
+    return None
+
+
+def _material_balance(board: chess.Board, color: bool) -> int:
+    return sum(VALUE[p.piece_type] * (1 if p.color == color else -1)
+               for p in board.piece_map().values() if p.piece_type != chess.KING)
+
+
+def detect_forced_draw(board, move, pv: Optional[list] = None, best_cp: Optional[int] = None,
+                       second_cp: Optional[int] = None, draw_margin: int = 25, worse_cp: int = 50, **ctx) -> Optional[Detection]:
+    """12. Forcing a draw in a worse position.
+    'Worse': without this move the mover is clearly worse (`second_cp` <= -worse_cp (default 50 = half a pawn);
+    when no engine score is given: the mover is at least 2 points of material down).
+    The move leads to a forced draw (|best_cp| <= draw_margin, or the draw is
+    immediate), shown in details['how']:
+      stalemate        the move itself stalemates the opponent, or the line `pv`
+                       (starting with `move`) ends in stalemate
+      insufficient     along `pv` pieces are exchanged and the final position
+                       is a draw by material (details['kind'] hard | soft, see
+                       insufficient_material_kind)
+      perpetual        along `pv` a position repeats (the mover keeps giving
+                       check: 'perpetual check', else 'repetition')
+    `pv` = [move, reply, ...]; with only 3 plies stored only short lines can
+    be recognised (longer ones need a longer pv)."""
+    pv = ctx.get("pv_long") or pv
+    mover = board.piece_at(move.from_square)
+    me = mover.color
+    worse = (second_cp <= -worse_cp) if second_cp is not None else _material_balance(board, me) <= -2
+    if not worse:
+        return None
+    after = board.copy(stack=False)
+    after.push(move)
+    if after.is_stalemate():
+        return Detection(FORCED_DRAW, "stalemate", {"how": "stalemate"}, [(move.from_square, move.to_square)])
+    if best_cp is None or abs(best_cp) > draw_margin or not pv or pv[0] != move:
+        return None
+    b = board.copy(stack=False)
+    seen = {b._transposition_key(): 1}
+    gave_check = True
+    captured = False
+    for i, m in enumerate(pv):
+        if m not in b.legal_moves:
+            break
+        captured |= b.is_capture(m)
+        b.push(m)
+        if i % 2 == 0 and not b.is_check():
+            gave_check = False
+        if b.is_stalemate():
+            return Detection(FORCED_DRAW, "the line ends in stalemate", {"how": "stalemate"},
+                             [(move.from_square, move.to_square)])
+        key = b._transposition_key()
+        seen[key] = seen.get(key, 0) + 1
+        if seen[key] >= 2:
+            how = "perpetual check" if gave_check else "repetition"
+            return Detection(FORCED_DRAW, how, {"how": "perpetual", "check": gave_check,
+                                                "kind": "check" if gave_check else "repetition"},
+                             [(move.from_square, move.to_square)])
+    kind = insufficient_material_kind(b, me)
+    if kind and captured and not insufficient_material_kind(board, me):
+        return Detection(FORCED_DRAW, f"exchanges into insufficient material ({kind})",
+                         {"how": "insufficient", "kind": kind}, [(move.from_square, move.to_square)])
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Step 3 tactics (part B): defending against a double attack, x-ray, trapping
+# ---------------------------------------------------------------------------
+
+def _fork_targets(board: chess.Board, x_sq: int) -> list:
+    """Targets of the piece on `x_sq` (turn ignored): the enemy king if it
+    attacks it, and every enemy piece it could capture with a good capture
+    (capture_labels). [(kind, square)]"""
+    c = board.piece_at(x_sq).color
+    out = []
+    ksq = board.king(not c)
+    if ksq is not None and ksq in board.attacks(x_sq):
+        out.append(("king", ksq))
+    for t in board.attacks(x_sq):
+        p = board.piece_at(t)
+        if p is not None and p.color != c and p.piece_type != chess.KING and capture_labels(board, x_sq, t):
+            out.append(("material", t))
+    return out
+
+
+def detect_defend_against_double_attack(board, move, **ctx) -> Optional[Detection]:
+    """13. Defending against a double attack.
+    Before the move one enemy piece X (not the king) already attacks at least
+    two of our targets (our king = it gives check, or one of our pieces it could
+    capture with a good capture). After the move no target of X is left (X was
+    captured, or all targets are safe), shown in details['how']:
+      capture          the move captures X without losing material (SEE >= 0);
+                       details['equal'] is True for an exchange with a piece of
+                       the same value
+      interpose        the move goes between X and one of the targets
+      move_away        a target moves away (the king, or a piece that lands safely)
+                       - together with 'protect' this is 'moving away + protecting'
+      protect          another move that protects the targets
+      counterattack    the targets stay attacked, but the move gives check or
+                       attacks a piece worth at least as much as the most valuable
+                       target
+    'Important square' targets are not implemented."""
+    mover = board.piece_at(move.from_square)
+    me, opp = mover.color, not mover.color
+    best = None
+    for x_sq, p in board.piece_map().items():
+        if p.color != opp or p.piece_type == chess.KING:
+            continue
+        tg = _fork_targets(board, x_sq)
+        if len(tg) >= 2 and (best is None or len(tg) > len(best[1])):
+            best = (x_sq, tg)
+    if best is None:
+        return None
+    x_sq, targets = best
+    xname = chess.square_name(x_sq)
+    det = {"attacker": xname, "targets": [chess.square_name(t) for _, t in targets]}
+    arrows = [(move.from_square, move.to_square)]
+    if move.to_square == x_sq:
+        if see(board, move) >= 0:
+            equal = VALUE[mover.piece_type] == VALUE[board.piece_at(x_sq).piece_type]
+            return Detection(DEFEND_AGAINST_DOUBLE, f"captures the forking piece on {xname}",
+                             {**det, "how": "capture", "equal": equal}, arrows)
+        return None
+    after = board.copy(stack=False)
+    after.push(move)
+    remaining = _fork_targets(after, x_sq) if after.piece_at(x_sq) is not None else []
+    if not remaining:
+        target_sqs = [t for _, t in targets]
+        if any(move.to_square in _between(x_sq, t) for t in target_sqs if t != move.from_square):
+            how = "interpose"
+        elif move.from_square in target_sqs:
+            how = "move_away"
+        else:
+            how = "protect"
+        return Detection(DEFEND_AGAINST_DOUBLE, f"{how} against the double attack of {xname}",
+                         {**det, "how": how}, arrows)
+    biggest = max(100 if k == "king" else VALUE[board.piece_at(t).piece_type] for k, t in targets)
+    if mover.piece_type != chess.KING and not board.is_capture(move):
+        if after.is_check():
+            return Detection(DEFEND_AGAINST_DOUBLE, "answers the double attack with a check",
+                             {**det, "how": "counterattack", "kind": "check"}, arrows)
+        for kind, t, _ in _piece_targets(after, move.to_square, me):
+            if kind == "material" and VALUE[after.piece_at(t).piece_type] >= min(biggest, 9):
+                return Detection(DEFEND_AGAINST_DOUBLE, "answers the double attack with a counter-threat",
+                                 {**det, "how": "counterattack", "kind": "material"}, arrows)
+    return None
+
+
+def _skewers_from(board: chess.Board, sq: int) -> list:
+    """X-rays of the bishop/rook/queen on `sq`: an enemy piece F (more valuable
+    than the piece behind it, or the king) with a LESS valuable enemy piece B
+    directly behind it, such that F is attacked in a way that forces it away
+    (F is the king, worth more than the attacker, or undefended) and once F has
+    left, `sq` x B is a good capture. [(front_sq, back_sq)]"""
+    piece = board.piece_at(sq)
+    opp = not piece.color
+    out = []
+    for df, dr in _directions(piece.piece_type):
+        occ = _first_two_pieces(board, sq, df, dr)
+        if len(occ) < 2:
+            continue
+        f_sq, b_sq = occ
+        f, b = board.piece_at(f_sq), board.piece_at(b_sq)
+        if f.color != opp or b.color != opp or b.piece_type == chess.KING:
+            continue
+        fv = 100 if f.piece_type == chess.KING else VALUE[f.piece_type]
+        if fv <= VALUE[b.piece_type]:
+            continue
+        if not (f.piece_type == chess.KING or fv > VALUE[piece.piece_type] or not board.attackers(opp, f_sq)):
+            continue
+        hypo = board.copy(stack=False)
+        hypo.remove_piece_at(f_sq)
+        if capture_labels(hypo, sq, b_sq):
+            out.append((f_sq, b_sq))
+    return out
+
+
+def detect_x_ray(board, move, **ctx) -> Optional[Detection]:
+    """14. X-ray (reverse pin / skewer).
+    After the move the moved bishop/rook/queen (safe on its square) attacks a
+    valuable enemy piece F (or the king) that has to move away, and behind it
+    on the same line stands a less valuable enemy piece B that can then be
+    captured with a good capture (see _skewers_from). The pair (F, B) must be
+    new (not already x-rayed by one of our pieces before the move)."""
+    if board.is_castling(move):
+        return None
+    mover = board.piece_at(move.from_square)
+    after = board.copy(stack=False)
+    after.push(move)
+    piece = after.piece_at(move.to_square)
+    if piece is None or piece.piece_type not in (chess.BISHOP, chess.ROOK, chess.QUEEN):
+        return None
+    if not _is_safe_piece(after, move.to_square):
+        return None
+    old = set()
+    for sq, p in board.piece_map().items():
+        if p.color == mover.color and p.piece_type in (chess.BISHOP, chess.ROOK, chess.QUEEN):
+            old |= set(_skewers_from(board, sq))
+    for f_sq, b_sq in _skewers_from(after, move.to_square):
+        if (f_sq, b_sq) in old:
+            continue
+        return Detection(X_RAY, f"{chess.square_name(f_sq)} must move, then {chess.square_name(b_sq)} falls",
+                         {"front": chess.square_name(f_sq), "behind": chess.square_name(b_sq)},
+                         [(move.to_square, f_sq), (f_sq, b_sq)])
+    return None
+
+
+def _can_escape(board: chess.Board, t_sq: int, me: bool) -> bool:
+    """Opponent (to move) can save the piece on t_sq by moving it to a square
+    where we cannot win it (or by a capture that is worth more than we win)."""
+    for m in board.legal_moves:
+        if m.from_square != t_sq:
+            continue
+        gained = 0
+        if board.is_capture(m):
+            gained = VALUE[board.piece_type_at(m.to_square)] if not board.is_en_passant(m) else 1
+        b2 = board.copy(stack=False)
+        b2.push(m)
+        if _see_square(b2, m.to_square, me) <= gained:
+            return True
+    return False
+
+
+def detect_trapping(board, move, **ctx) -> Optional[Detection]:
+    """15. Trapping a piece.
+    After the move one of our pieces attacks an enemy piece T (not king, not a
+    pawn) with a good capture (capture_labels) that was NOT attacked like that
+    before the move, and T has no way out: every legal move of T lands on a
+    square where we can still win it (static exchange), the opponent is not in
+    check, and the position is not simply a capture of T (the move does not
+    capture T). Defending T by another piece is already covered by the
+    'good capture' test (T is only attacked with a good capture if it is not
+    sufficiently defended)."""
+    me = board.piece_at(move.from_square).color
+    opp = not me
+    after = board.copy(stack=False)
+    after.push(move)
+    if after.is_check() or after.is_game_over():
+        return None
+    for t_sq, t in after.piece_map().items():
+        if t.color != opp or t.piece_type in (chess.KING, chess.PAWN) or t_sq == move.to_square:
+            continue
+        att = [a for a in after.attackers(me, t_sq) if capture_labels(after, a, t_sq)]
+        if not att:
+            continue
+        if any(capture_labels(board, a, t_sq) for a in board.attackers(me, t_sq)):
+            continue                                   # was already attacked: not new
+        if not _can_escape(after, t_sq, me):
+            return Detection(TRAPPING, f"the {chess.piece_name(t.piece_type)} on {chess.square_name(t_sq)} is trapped",
+                             {"trapped": chess.square_name(t_sq)}, [(a, t_sq) for a in att])
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Step 3 tactics (part C): single-pawn endgames (K+P vs K)
+# ---------------------------------------------------------------------------
+
+def single_pawn_endgame(board: chess.Board) -> Optional[bool]:
+    """Colour of the pawn's owner if the board is K+P vs K (exactly one pawn,
+    nothing else but the two kings), else None."""
+    others = [p for p in board.piece_map().values() if p.piece_type != chess.KING]
+    if len(others) == 1 and others[0].piece_type == chess.PAWN:
+        return others[0].color
+    return None
+
+
+def _line_info(board: chess.Board, line: list, pawn_color: bool) -> Optional[dict]:
+    """Play `line` (list of chess.Move, starting with the side to move of
+    `board`) and describe what the pawn's owner does:
+      promoted      the pawn promotes
+      pure_pushes   it promotes and EVERY move of the owner before that is a pawn move
+      king_moves    number of king moves of the owner
+      captured      the pawn is captured
+    None if the line is not legal."""
+    b = board.copy(stack=False)
+    info = {"promoted": False, "pure_pushes": True, "king_moves": 0, "captured": False}
+    for m in line:
+        if m not in b.legal_moves:
+            return None
+        pc = b.piece_at(m.from_square)
+        if pc.color == pawn_color:
+            if pc.piece_type == chess.KING:
+                info["king_moves"] += 1
+                info["pure_pushes"] = False
+            elif m.promotion:
+                info["promoted"] = True
+                break
+        elif b.is_capture(m) and b.piece_at(m.to_square).piece_type == chess.PAWN:
+            info["captured"] = True
+            break
+        b.push(m)
+    info["pure_pushes"] = info["pure_pushes"] and info["promoted"]
+    return info
+
+
+def _long_line(move, ctx) -> Optional[list]:
+    line = ctx.get("pv_long") or ctx.get("pv")
+    return line if line and line[0] == move else None
+
+
+def square_status(board: chess.Board, pawn_to_move: bool) -> Optional[dict]:
+    """Rule of the square for K+P vs K (None if the board is not K+P vs K).
+    d = number of pushes the pawn needs (a pawn on its 2nd rank can jump: 5);
+    k = king moves of the defending king to the promotion square. The defending
+    king is INSIDE the square (it catches the pawn) if k <= d with the pawn side
+    to move, and k <= d + 1 with the defender to move (it may promote and the
+    king takes the new queen; the extra tempo is the defender's own move)."""
+    pc = single_pawn_endgame(board)
+    if pc is None:
+        return None
+    psq = next(s for s, p in board.piece_map().items() if p.piece_type == chess.PAWN)
+    rank = chess.square_rank(psq)
+    d = (7 - rank) if pc else rank
+    if (pc and rank == 1) or (not pc and rank == 6):
+        d -= 1
+    promo = chess.square(chess.square_file(psq), 7 if pc else 0)
+    dk = board.king(not pc)
+    k = chess.square_distance(dk, promo)
+    return {"pawn_color": pc, "pawn": psq, "d": d, "k": k,
+            "inside": k <= d + (0 if pawn_to_move else 1)}
+
+
+def detect_king_in_square(board, move, best_cp: Optional[int] = None, second_cp: Optional[int] = None,
+                          win_cp: int = 300, draw_margin: int = 25, **ctx) -> Optional[Detection]:
+    """16. K+P vs K: king inside / outside the square (the rule of the square;
+    no engine line needed, the engine scores are only a sanity check).
+    Only in positions with kings and ONE pawn.
+      promote  (mover owns the pawn)  the move pushes the pawn, the enemy king is OUTSIDE
+                                      the square (it can never catch the pawn) and, if an
+                                      engine score is given, the position is won
+                                      (best_cp >= win_cp)
+      stop     (mover has only the king) the king is inside the square before the move and
+                                      still inside after it (it stops the pawn); if engine
+                                      scores are given: the move draws (|best_cp| <=
+                                      draw_margin) and the second-best move loses
+                                      (second_cp <= -win_cp)
+    The pawn side's king is ignored (it can only help the pawn)."""
+    pc = single_pawn_endgame(board)
+    if pc is None:
+        return None
+    mover = board.piece_at(move.from_square)
+    st = square_status(board, pawn_to_move=(board.turn == pc))
+    if mover.color == pc:
+        if mover.piece_type == chess.PAWN and not st["inside"] and (best_cp is None or best_cp >= win_cp):
+            return Detection(KING_IN_SQUARE, "the pawn runs, the enemy king is outside the square",
+                             {"role": "promote", "king_distance": st["k"], "pushes": st["d"]},
+                             [(move.from_square, move.to_square)])
+        return None
+    if mover.piece_type != chess.KING or not st["inside"]:
+        return None
+    after = board.copy(stack=False)
+    after.push(move)
+    st2 = square_status(after, pawn_to_move=True)
+    if st2 is None or not st2["inside"]:
+        return None
+    if best_cp is not None and abs(best_cp) > draw_margin:
+        return None
+    if second_cp is not None and second_cp > -win_cp:
+        return None
+    return Detection(KING_IN_SQUARE, "the king stays inside the square and stops the pawn",
+                     {"role": "stop", "king_distance": st2["k"], "pushes": st2["d"]},
+                     [(move.from_square, move.to_square)])
+
+
+def detect_key_squares(board, move, second_pv: Optional[list] = None, best_cp: Optional[int] = None,
+                       second_cp: Optional[int] = None, win_cp: int = 300, draw_margin: int = 25, **ctx) -> Optional[Detection]:
+    """17. K+P vs K: key squares (king and pawn together).
+    Only in positions with kings and ONE pawn.
+      attacking (mover owns the pawn) the line wins (best_cp >= win_cp), the enemy king is
+                                      INSIDE the square (otherwise it is 'king in the square')
+                                      and the owner does NOT only push the pawn: his king moves
+      defending (either side) the line draws (|best_cp| <= draw_margin; it can be the pawn
+                                      side that cannot win, or the lone king that holds) and
+                                      the second-best line (`second_pv`, needed) is NOT a plain
+                                      pawn run to promotion (as in Bart's description; there is
+                                      no condition on second_cp)"""
+    pawn_color = single_pawn_endgame(board)
+    line = _long_line(move, ctx)
+    if pawn_color is None or line is None or best_cp is None:
+        return None
+    me = board.piece_at(move.from_square).color
+    info = _line_info(board, line, pawn_color)
+    if info is None:
+        return None
+    if me == pawn_color and best_cp >= win_cp:
+        st = square_status(board, pawn_to_move=True)
+        if st["inside"] and info["king_moves"] >= 1 and not info["pure_pushes"]:
+            return Detection(KEY_SQUARES, "the king takes a key square to support the pawn",
+                             {"role": "attacking"}, [(move.from_square, move.to_square)])
+        return None
+    if abs(best_cp) <= draw_margin and second_pv:
+        if detect_king_in_square(board, move, best_cp=best_cp, second_cp=second_cp) is not None:
+            return None                                # that is the rule of the square, not key squares
+        s_info = _line_info(board, second_pv, pawn_color)
+        if s_info is not None and not s_info["pure_pushes"]:
+            return Detection(KEY_SQUARES, "the defending king holds the key squares / opposition",
+                             {"role": "defending"}, [(move.from_square, move.to_square)])
+    return None
+
+
+# ---------------------------------------------------------------------------
 # Registry / convenience
 # ---------------------------------------------------------------------------
 
@@ -678,6 +1227,13 @@ DETECTORS: dict = {
     FORCED_MATE: detect_forced_mate,
     DISCOVERED_ATTACK: detect_discovered_attack,
     DEFEND_AGAINST_MATE: detect_defend_against_mate,
+    DEFEND_AGAINST_PIN: detect_defend_against_pin,
+    FORCED_DRAW: detect_forced_draw,
+    DEFEND_AGAINST_DOUBLE: detect_defend_against_double_attack,
+    X_RAY: detect_x_ray,
+    TRAPPING: detect_trapping,
+    KING_IN_SQUARE: detect_king_in_square,
+    KEY_SQUARES: detect_key_squares,
 }
 
 

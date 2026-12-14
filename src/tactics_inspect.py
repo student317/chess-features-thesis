@@ -15,7 +15,7 @@ detector found (or the 2nd move of a pv).
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Optional
 
 import chess
@@ -40,6 +40,14 @@ class Case:
     note: str = ""
     expect_kind: str = ""                # optional: expected details["kind"] of the detection
     engine: object = False               # True: scores/line from Stockfish and the move MUST be its best move; "info": engine shown only
+
+
+def _label(d) -> str:
+    """tactic name + its sub-type (details['how'] / ['role']) in brackets"""
+    sub = d.details.get("how") or d.details.get("role") or ""
+    if sub and d.details.get("kind") and d.details.get("how"):
+        sub = f"{sub}/{d.details['kind']}"
+    return f"{d.tactic} [{sub}]" if sub else d.tactic
 
 
 ENGINE = None
@@ -80,20 +88,22 @@ def close_engine() -> None:
         ENGINE = None
 
 
-def engine_ctx(board: chess.Board, move: chess.Move) -> tuple:
+def engine_ctx(board: chess.Board, move: chess.Move, infos=None) -> tuple:
     """Analyse `board` with MultiPV=2 and return (ctx, engine_best_move, engine_line).
     If `move` IS the engine's best move: ctx = best_cp, second_cp (same convention
     as the CSVs: from the mover's point of view, mate in n = +-(10000 - n)) and the
     first plies of the engine line as pv. Otherwise ctx is empty - the scores
     belong to another move, so they must not be used for this one."""
-    infos = ENGINE.analyse(board, LIMIT, multipv=2)
+    if infos is None:
+        infos = ENGINE.analyse(board, LIMIT, multipv=2)
     best = infos[0]["pv"][0]
     if best != move:
         return {}, best, infos[0]["pv"][:3]
     ctx = {"best_cp": infos[0]["score"].pov(board.turn).score(mate_score=T.MATE_SCORE),
-           "pv": list(infos[0]["pv"][:3])}
+           "pv": list(infos[0]["pv"][:3]), "pv_long": list(infos[0]["pv"][:16])}
     if len(infos) > 1:
         ctx["second_cp"] = infos[1]["score"].pov(board.turn).score(mate_score=T.MATE_SCORE)
+        ctx["second_pv"] = list(infos[1]["pv"][:16])
     return ctx, best, infos[0]["pv"][:3]
 
 
@@ -130,20 +140,36 @@ def run_cases(cases: list, show: bool = True, size: int = 240) -> pd.DataFrame:
     rows, cells = [], []
     for c in cases:
         board = chess.Board(c.fen)
+        _infos = None
+        if c.uci in ("best", "engine"):                  # "play whatever Stockfish plays here"
+            _ensure_engine()
+            if ENGINE is None:
+                rows.append({"case": c.name, "tactic": c.tactic, "expected": c.expect, "detected": None,
+                             "result": "BAD CASE (uci='best' needs the engine)", "details": "", "also detected": ""})
+                continue
+            _infos = ENGINE.analyse(board, LIMIT, multipv=2)       # ONE analysis: the move AND its scores/lines
+            _best = _infos[0]["pv"][0]
+            c = replace(c, uci=_best.uci(), name=f"{c.name} [engine's best move: {board.san(_best)}]")
         move = chess.Move.from_uci(c.uci)
         if move not in board.legal_moves:
             rows.append({"case": c.name, "tactic": c.tactic, "expected": c.expect,
                          "detected": None, "result": "BAD CASE (illegal move)", "details": "", "also detected": ""})
             continue
         ctx = dict(c.ctx)
+        for _k in ("pv_long", "second_pv"):              # long lines may be typed as UCI strings
+            if ctx.get(_k):
+                ctx[_k] = [chess.Move.from_uci(u) if isinstance(u, str) else u for u in ctx[_k]]
         pv = [chess.Move.from_uci(u) for u in c.pv] if c.pv else None
         eng_note, eng_best = "", None
         if c.engine:
             _ensure_engine()
         if c.engine and ENGINE is not None:
-            ectx, eng_best, eng_line = engine_ctx(board, move)
+            ectx, eng_best, eng_line = engine_ctx(board, move, infos=_infos)
             if c.engine == "info":
                 ectx.pop("pv", None)                     # info mode keeps the hand-typed line
+                for _k in ("pv_long", "second_pv"):
+                    if _k in ctx:
+                        ectx.pop(_k, None)
             ctx.update(ectx)
             pv = ectx["pv"] if "pv" in ectx else pv
             eng_note = ("engine agrees: best move" if eng_best == move
@@ -172,7 +198,7 @@ def run_cases(cases: list, show: bool = True, size: int = 240) -> pd.DataFrame:
                    + (f"<br>{det.note}" if det else "") + (f"<br>expected kind: {c.expect_kind}" if c.expect_kind else "") + (f"<br><i>{c.note}</i>" if c.note else "")
                    + (f"<br><i>{eng_note + ': ' if eng_note else ''}best_cp={ctx['best_cp']}"
                       + (f", second_cp={ctx['second_cp']}" if "second_cp" in ctx else "") + "</i>" if "best_cp" in ctx else ""))
-        top = ", ".join([d.tactic for d in T.detect_all(board, move, **ctx)]) or "no tactic recognised"
+        top = ", ".join([_label(d) for d in T.detect_all(board, move, **ctx)]) or "no tactic recognised"
         cells.append(_cell(board, _arrows(move, det, pv), caption, "#2a7a2a" if ok else "#c02020", size,
                            top="detected: " + top))
     df = pd.DataFrame(rows)
@@ -205,8 +231,9 @@ def inspect_move(fen: str, uci: str, size: int = 300, html_only: bool = False, n
     board = chess.Board(fen)
     move = chess.Move.from_uci(uci)
     c = dict(ctx)
-    if c.get("pv"):
-        c["pv"] = [chess.Move.from_uci(u) if isinstance(u, str) else u for u in c["pv"]]
+    for _k in ("pv", "pv_long", "second_pv"):
+        if c.get(_k):
+            c[_k] = [chess.Move.from_uci(u) if isinstance(u, str) else u for u in c[_k]]
     if isinstance(c.get("opp_reply"), str):
         c["opp_reply"] = chess.Move.from_uci(c["opp_reply"])
     found = T.detect_all(board, move, **c)
@@ -217,7 +244,7 @@ def inspect_move(fen: str, uci: str, size: int = 300, html_only: bool = False, n
                 arrows.append(chess.svg.Arrow(a, b, color=GREEN))
     names = "; ".join(f"<b>{d.tactic}</b> ({d.note})" for d in found) or "no tactic recognised"
     san = board.san(move) if move in board.legal_moves else uci
-    top = ", ".join(d.tactic for d in found) or "no tactic recognised"
+    top = ", ".join(_label(d) for d in found) or "no tactic recognised"
     if number is not None:
         top = f"#{number}: {top}"
     cell = _cell(board, arrows, f"best move {san}: {names}", "#222222", size, top=top, img=img)

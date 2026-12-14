@@ -1,13 +1,13 @@
 lichess_link,player_elo,missed_tactics,allowed_tactics,fen,best_move,played_move,pv_best
-https://lichess.org/ZTKQqNeo#18,1138,defend_threatened_piece,,2kr1bnr/ppp1pppp/6q1/8/3n1B2/2NP1Q1P/PPP2PP1/R3KB1R w KQ - 3 10,f3d1,f3e4,f3d1 e7e5 f4e3
-https://lichess.org/iuAqL1gY#45,1601,defend_threatened_piece,capture_unprotected,r3n1k1/p1q5/4b1Q1/1pp1P3/3p1B2/8/PPP3PP/R5K1 b - - 0 23,e8g7,g8f8,e8g7 f4g5 c7f7
-https://lichess.org/csV9XB6L#39,1262,discovered_attack,,r4rk1/2p2bp1/p4p1p/Qp2q2P/4pPP1/4P3/PPP1B3/2KR3R b - f3 0 20,e4f3,e5c5,e4f3 e2d3 a8d8
-https://lichess.org/JM2Y9vDr#46,1380,capture_unprotected,pin,r2q3k/2p4p/pb1p2p1/1p2P3/6N1/R1Pn4/1P1P2PP/5Q1K w - - 0 24,f1d3,g4h6,f1d3 d8h4 d3e2
-https://lichess.org/C38M1ErM#60,1033,elimination_of_defence,capture_unprotected,8/p1pkrp2/1p1p4/8/1P6/q5P1/5QPP/4R1K1 w - - 0 31,f2f5,e1e7,f2f5 d7c6 e1e7
-https://lichess.org/kXLGyXnL#28,1178,favourable_exchange,,r3n1k1/ppp3pp/2n5/2qP4/8/2P5/PP4PP/RNB1KB1R w KQ - 1 15,d5c6,b2b4,d5c6 c5c6 b1d2
-https://lichess.org/9KLwR8Gv#39,1177,pin,,2kr3r/ppp2p2/3b3p/4pq1n/8/1B1P1R1p/PP1BQP2/RN5K b - - 4 20,f5g4,f5g6,f5g4 f3g3 g4e2
-https://lichess.org/Phm6GOwd#23,1611,double_attack,capture_unprotected,r1b1k2r/1ppnppb1/p6p/3B2p1/3n2P1/1NP4P/PP1BPP2/R3K1NR b KQkq - 0 12,d4c2,d4b3,d4c2 e1d1 c2a1
-https://lichess.org/x80JZKJg#13,1672,defend_threatened_piece,capture_attacked_more_than_defended;double_attack,r2qkb1r/pQpnpppp/5n2/1N6/3P2b1/8/PPP3PP/R1B1KBNR b KQkq - 2 7,a8c8,d7b6,a8c8 c1f4 e7e5
-https://lichess.org/onKEAu3i#31,1398,defend_threatened_piece,capture_unprotected,1rb2rk1/1p3ppp/p7/2b2p2/2P5/1P4Q1/PB1q1PPP/1R3RK1 b - - 3 16,d2h6,g7g6,d2h6 b2g7 h6g7
-https://lichess.org/mfyZc4PO#21,964,capture_unprotected,,rnbq1rk1/pp3ppp/2p5/4N3/8/1QnP2P1/P3PPBP/R1B2RK1 b - - 1 11,c3e2,c3b5,c3e2 g1h1 e2c1
-https://lichess.org/01eARakW#40,1299,capture_unprotected,double_attack,r5k1/3nrppp/pN1pb3/4p3/3Pn3/5N2/4BPPP/RR4K1 w - - 0 21,b6a8,b6d7,b6a8 e4c3 b1e1
+https://lichess.org/ICGypJQl#14,532,capture_attacked_more_than_defended,,rnb1k1nr/pp4pp/5p2/q2pp3/1bB5/2NP1N2/PPP2PPP/R1BQ1RK1 w kq - 0 8,c3d5,c4d5,c3d5 g8e7 c2c3
+https://lichess.org/RHYzkmMl#23,1268,capture_unprotected,capture_unprotected,r2qk2r/bpp3p1/p1npp2B/7p/2BPP3/5Q1P/PP3PP1/RN3RK1 b kq - 0 12,h8h6,c6d4,h8h6 d4d5 c6e5
+https://lichess.org/e5woJWre#48,1644,capture_unprotected;pin,,1k3r2/1pprq3/p5p1/2Q2p2/PP2P3/3P1n2/1P4PP/R4RK1 w - - 0 25,f1f3,g2f3,f1f3 e7d8 a1f1
+https://lichess.org/LoFzaS1b#32,1607,favourable_exchange,favourable_exchange,r4r1R/ppp2kp1/2nbpqN1/3p4/3P4/4P1P1/PPP2PP1/R2QK3 w Q - 5 17,g6f8,h8f8,g6f8 d6f8 c2c3
+https://lichess.org/kXgWUTY1#78,1006,x_ray,,8/6kp/1p2R1p1/5pK1/1P3P2/r5P1/2P4P/8 w - - 0 40,e6e7,e6b6,e6e7 g7g8 b4b5
+https://lichess.org/3qNANgbQ#84,1680,defend_threatened_piece,forced_mate,8/p6p/4P2k/6p1/6Q1/P7/5nPK/4q3 w - - 2 43,g4f5,g4g3,g4f5 e1e2 e6e7
+https://lichess.org/K6KSpKts#35,1707,double_attack;elimination_of_defence,,2rq2k1/pp3ppp/2nB4/8/1P2r3/P1R5/5PPP/3Q1RK1 b - - 0 18,e4d4,d8f6,e4d4 d1b3 d4d6
+https://lichess.org/A83eXPkl#38,1169,defend_threatened_piece;double_attack,,r2q1nk1/p4r1p/1p3np1/4pN2/1Q1pP3/5B2/PP3PPP/R3R1K1 w - - 0 20,f5h6,f5d6,f5h6 g8g7 h6f7
+https://lichess.org/rfnfp9Uf#49,1470,capture_unprotected,,B1k2b1r/p3p3/5p1p/1p3bp1/2pP4/4P2P/P4PPB/1R2K2R b K - 2 25,f5b1,a7a6,f5b1 a8c6 e7e5
+https://lichess.org/3qNANgbQ#82,1680,defend_threatened_piece,elimination_of_defence,8/p6p/4P2k/6p1/4nQ2/P7/6PK/4q3 w - - 0 42,f4f8,f4g4,f4f8 h6h5 e6e7
+https://lichess.org/xNRDSyBS#45,908,capture_unprotected,,6k1/pR3N1p/3b2p1/5P2/5P2/2P1p2P/PPn3PK/1RBr4 b - - 1 23,d6f4,e3e2,d6f4 g2g3 e3e2
+https://lichess.org/JfidkqFJ#13,1420,double_attack;pin;x_ray,capture_attacked_more_than_defended,r1bqkbnr/pp3ppp/2n5/1NP5/3p4/5N2/PP2PPPP/R1BQKB1R b KQkq - 3 7,d8a5,a7a6,d8a5 c1d2 a5b5

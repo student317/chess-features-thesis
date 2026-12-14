@@ -36,12 +36,12 @@ from critical import MATE_SCORE, _append_rows, win_prob
 
 # tactics that make sense as "what the OPPONENT gets" after our mistake
 ATTACKING = [T.FORCED_MATE, T.DOUBLE_ATTACK, T.PIN, T.DISCOVERED_ATTACK, T.ELIMINATION,
-             T.FAVOURABLE_EXCHANGE, T.CAPTURE_ATTACKED_MORE, T.CAPTURE_UNPROTECTED]
+             T.FAVOURABLE_EXCHANGE, T.CAPTURE_ATTACKED_MORE, T.CAPTURE_UNPROTECTED, T.X_RAY, T.TRAPPING]
 
 # when one move matches several tactics, the first one in this list is the "primary" label
-PRIORITY = [T.FORCED_MATE, T.DEFEND_AGAINST_MATE, T.DOUBLE_ATTACK, T.PIN, T.DISCOVERED_ATTACK,
-            T.ELIMINATION, T.FAVOURABLE_EXCHANGE, T.CAPTURE_ATTACKED_MORE, T.CAPTURE_UNPROTECTED,
-            T.DEFEND_THREATENED]
+PRIORITY = [T.FORCED_MATE, T.DEFEND_AGAINST_MATE, T.FORCED_DRAW, T.KING_IN_SQUARE, T.KEY_SQUARES, T.DOUBLE_ATTACK, T.DEFEND_AGAINST_DOUBLE, T.PIN, T.X_RAY, T.DISCOVERED_ATTACK,
+            T.ELIMINATION, T.TRAPPING, T.FAVOURABLE_EXCHANGE, T.CAPTURE_ATTACKED_MORE, T.CAPTURE_UNPROTECTED,
+            T.DEFEND_AGAINST_PIN, T.DEFEND_THREATENED]
 
 
 def primary(tactics: list) -> str:
@@ -68,7 +68,8 @@ def tactic_length(engine, board: chess.Board, limit, gap_threshold: float = 0.20
     engine's main line, starting at `board`: position critical -> play the
     engine's best move and the engine's best reply -> is the next position
     critical again? ... (up to max_len). 0 when even `board` is not critical
-    at this search (noise), positions with a single legal move end the count."""
+    at this search (noise) is counted as 1 anyway - it IS in the critical list;
+    positions with a single legal move end the count."""
     b = board.copy(stack=False)
     length = 0
     while length < max_len:
@@ -77,8 +78,10 @@ def tactic_length(engine, board: chess.Board, limit, gap_threshold: float = 0.20
             break
         best = _cp(infos[0]["score"], b.turn)
         second = _cp(infos[1]["score"], b.turn)
-        if win_prob(best) - win_prob(second) < gap_threshold:
+        if length > 0 and win_prob(best) - win_prob(second) < gap_threshold:
             break
+        # the first position is critical by definition (it comes from the critical list); a re-check
+        # at the same depth can land just under the threshold (engine noise), so it always counts as 1
         length += 1
         pv = infos[0]["pv"]
         b.push(pv[0])
@@ -101,6 +104,18 @@ def _after_move_analysis(engine, board: chess.Board, move: chess.Move, limit):
     return b, list(info.get("pv", [])), _cp(info.get("score"), b.turn)
 
 
+def _kinds(detections: list) -> str:
+    """'tactic:subtype;...' - the sub-type of every detection (details['how'] / ['role'] / ['kind']),
+    e.g. 'defend_against_pin:interpose;pin:absolute'. Empty sub-type -> just the tactic name."""
+    out = []
+    for d in detections:
+        sub = d.details.get("how") or d.details.get("role") or d.details.get("kind") or ""
+        if d.details.get("how") and d.details.get("kind"):
+            sub = f"{sub}/{d.details['kind']}"
+        out.append(f"{d.tactic}:{sub}" if sub else d.tactic)
+    return ";".join(out)
+
+
 def _labels(detections: list) -> tuple:
     ids = [d.tactic for d in detections]
     return ";".join(ids), primary(ids), " | ".join(f"{d.tactic}: {d.note}" for d in detections)
@@ -116,15 +131,24 @@ def classify_row(engine, limit, row: dict, compute_length: bool = False, gap_thr
 
     # --- missed: the best move; its line (best, reply, our next move) for 'elimination'
     pv_best = [best]
+    line_full: list = []
     if with_missed_pv:
-        _, line, _ = _after_move_analysis(engine, board, best, limit)
-        pv_best += line[:2]
-    missed = T.detect_all(board, best, pv=pv_best if len(pv_best) >= 3 else None,
-                          best_cp=row["best_cp"], second_cp=row["second_cp"])
+        _, line_full, _ = _after_move_analysis(engine, board, best, limit)
+        pv_best += line_full[:2]
+    pv_long = [best] + line_full[:15] if with_missed_pv else [best]
+    # second-best line: only for K+P vs K (key squares / king in the square need it)
+    second_pv = None
+    if with_missed_pv and T.single_pawn_endgame(board) is not None and row.get("second_move"):
+        sm = chess.Move.from_uci(row["second_move"])
+        _, s_line, _ = _after_move_analysis(engine, board, sm, limit)
+        second_pv = [sm] + s_line[:15]
+    missed = T.detect_all(board, best, pv=pv_best if len(pv_best) >= 3 else None, pv_long=pv_long,
+                          second_pv=second_pv, best_cp=row["best_cp"], second_cp=row["second_cp"])
     m_ids, m_primary, m_notes = _labels(missed)
+    m_kinds = _kinds(missed)
 
     # --- allowed: what the opponent gets after the played move (mistakes only)
-    a_ids = a_primary = a_notes = ""
+    a_ids = a_primary = a_notes = a_kinds = ""
     opp_reply = opp_pv = ""
     opp_cp = None
     played_cp = None
@@ -136,14 +160,16 @@ def classify_row(engine, limit, row: dict, compute_length: bool = False, gap_thr
             allowed = [d for d in T.detect_all(b2, line[0], only=ATTACKING, pv=line[:3] if len(line) >= 3 else None, best_cp=opp_cp)
                        if d.tactic in ATTACKING]
             a_ids, a_primary, a_notes = _labels(allowed)
+            a_kinds = _kinds(allowed)
         if opp_cp is not None:
             played_cp = -opp_cp                    # from the player's point of view
 
     out = {
         "missed_tactics": m_ids, "missed_primary": m_primary, "missed_notes": m_notes,
         "allowed_tactics": a_ids, "allowed_primary": a_primary or ("none" if not found else ""),
-        "allowed_notes": a_notes,
-        "pv_best": _uci(pv_best), "opp_reply": opp_reply, "opp_pv": opp_pv,
+        "allowed_notes": a_notes, "missed_kinds": m_kinds, "allowed_kinds": a_kinds,
+        "pv_best": _uci(pv_best), "pv_long": _uci(pv_long), "second_pv": _uci(second_pv) if second_pv else "",
+        "opp_reply": opp_reply, "opp_pv": opp_pv,
         "opp_cp": opp_cp, "played_cp": played_cp,
     }
     # whose tactic is it? player = best move would realise it (missed),

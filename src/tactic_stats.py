@@ -35,7 +35,22 @@ def _truthy(s: pd.Series) -> pd.Series:
     return s.astype(str).str.lower().eq("true")
 
 
-def load_tactic_data(main_csv: str, enriched_csv: str, registry_csv: str = None) -> pd.DataFrame:
+def primary_by_rarity(df: pd.DataFrame, col: str = "missed_tactics", out_col: str = "missed_primary") -> pd.DataFrame:
+    """Re-pick the PRIMARY tactic of every row: among the labels of the row, the RAREST one
+    in the whole data (ties: alphabetical). Rare tactics then keep their positions instead of
+    being hidden behind frequent ones. The priority-based column from enrich.py is kept as
+    `<out_col>_priority`."""
+    from collections import Counter
+    labs = df[col].fillna("").map(lambda s: [x for x in s.split(";") if x])
+    freq = Counter(x for l in labs for x in l)
+    d = df.copy()
+    if out_col in d.columns:
+        d[out_col + "_priority"] = d[out_col]
+    d[out_col] = [min(l, key=lambda x: (freq[x], x)) if l else "" for l in labs]
+    return d
+
+
+def load_tactic_data(main_csv: str, enriched_csv: str, registry_csv: str = None, primary: str = "rarity") -> pd.DataFrame:
     """Enriched critical positions joined with the main CSV (fen, moves,
     pieces, scores) and - if a registry is given - a Lichess link to the
     game (`lichess_link`, opens at the position before the move)."""
@@ -45,9 +60,15 @@ def load_tactic_data(main_csv: str, enriched_csv: str, registry_csv: str = None)
     enr = pd.read_csv(enriched_csv)
     enr["found_best"] = _truthy(enr["found_best"])
     df = enr.merge(main[main["is_critical"]][cols], on=["game_id", "ply"], how="left")
-    for c in ("missed_tactics", "allowed_tactics", "missed_primary", "allowed_primary", "opp_pv", "opp_reply", "pv_best"):
+    for c in ("missed_tactics", "allowed_tactics", "missed_primary", "allowed_primary", "opp_pv", "opp_reply", "pv_best",
+              "missed_kinds", "allowed_kinds", "pv_long", "second_pv"):
         if c in df.columns:
             df[c] = df[c].fillna("")
+    if primary == "rarity":      # primary tactic = the rarest label of the row (see primary_by_rarity)
+        df = primary_by_rarity(df, "missed_tactics", "missed_primary")
+        df = primary_by_rarity(df, "allowed_tactics", "allowed_primary")
+    if "tactic_length" in df.columns:   # 0 = noise at the re-check of a critical position -> counts as 1
+        df["tactic_length"] = df["tactic_length"].replace(0, 1)
     if registry_csv:
         reg = load_registry(registry_csv).drop_duplicates("game_id").set_index("game_id")["game_key"]
         key = df["game_id"].map(reg)
@@ -67,6 +88,34 @@ def explode_labels(df: pd.DataFrame, col: str = "missed_tactics") -> pd.DataFram
     d = df.copy()
     d["tactic"] = d[col].fillna("").map(lambda s: s.split(";") if s else ["none"])
     return d.explode("tactic")
+
+
+# tactics added in step 3 (Bart's document "tactic_till_step3")
+NEW_TACTICS = ["defend_against_pin", "forced_draw", "defend_against_double_attack", "x_ray", "trapping",
+               "king_in_square", "key_squares"]
+
+
+def explode_kinds(df: pd.DataFrame, col: str = "missed_kinds", tactics: list = None) -> pd.DataFrame:
+    """One row per (position, tactic, subtype) from the 'tactic:subtype;...' column
+    (see enrich._kinds). Positions without that tactic are dropped."""
+    d = df.copy()
+    d["kind_item"] = d[col].fillna("").map(lambda s: s.split(";") if s else [])
+    d = d.explode("kind_item").dropna(subset=["kind_item"])
+    d = d[d["kind_item"] != ""]
+    parts = d["kind_item"].str.split(":", n=1, expand=True)
+    d["tactic"] = parts[0]
+    d["subtype"] = parts[1].fillna("") if parts.shape[1] > 1 else ""
+    if tactics is not None:
+        d = d[d["tactic"].isin(tactics)]
+    return d
+
+
+def blunder_by_subtype(df: pd.DataFrame, col: str = "missed_kinds", tactics: list = None) -> pd.DataFrame:
+    """n_critical, n_found, blunder_rate (+CI) per tactic AND subtype (e.g. defend_against_pin / interpose)."""
+    long = explode_kinds(df, col, tactics)
+    g = long.groupby(["tactic", "subtype"], observed=True).agg(
+        n_critical=("found_best", "size"), n_found=("found_best", "sum")).reset_index()
+    return add_blunder_columns(g)
 
 
 # ---------------------------------------------------------------------------
@@ -317,6 +366,11 @@ def review_sample(df: pd.DataFrame, tactic: str = None, kind: str = "missed", n:
     return d.sample(n=min(n, len(d)), random_state=seed)
 
 
+def _split(x):
+    """'e2e4 e7e5' -> ['e2e4', 'e7e5'], NaN / empty -> None"""
+    return x.split() if isinstance(x, str) and x.strip() else None
+
+
 def show_review(sample: pd.DataFrame, kind: str = "missed", size: int = 280) -> None:
     """Draw every row of `sample` with the detected tactics (needs tactics_inspect).
     kind='missed':  the board with the best move.
@@ -332,7 +386,8 @@ def show_review(sample: pd.DataFrame, kind: str = "missed", size: int = 280) -> 
         display(HTML(f"<div style='margin-top:14px;font-family:monospace'><b>{head}</b></div>"))
         if kind == "missed":
             inspect_move(r.fen, r.best_move, size=size, number=k, pv=r.pv_best.split() if r.pv_best else None,
-                         best_cp=r.best_cp, second_cp=r.second_cp)
+                         best_cp=r.best_cp, second_cp=r.second_cp,
+                         pv_long=_split(getattr(r, "pv_long", None)), second_pv=_split(getattr(r, "second_pv", None)))
             continue
         b0 = chess.Board(r.fen)
         best, played = chess.Move.from_uci(r.best_move), chess.Move.from_uci(r.played_move)

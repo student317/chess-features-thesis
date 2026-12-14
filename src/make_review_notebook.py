@@ -37,11 +37,16 @@ def _flat(html: str) -> str:
     return re.sub(r"\s*\n\s*", " ", html).strip()
 
 
+def TI_split(x):
+    return x.split() if isinstance(x, str) and x.strip() else None
+
+
 def _board_html(r, kind: str, size: int, number: int) -> str:
     if kind == "missed":
         _, cell = TI.inspect_move(r.fen, r.best_move, size=size, html_only=True, number=number, img=True,
                                   pv=r.pv_best.split() if r.pv_best else None,
-                                  best_cp=r.best_cp, second_cp=r.second_cp)
+                                  best_cp=r.best_cp, second_cp=r.second_cp,
+                                  pv_long=TI_split(getattr(r, "pv_long", None)), second_pv=TI_split(getattr(r, "second_pv", None)))
         return _flat("<table><tr>" + cell + "</tr></table>")
     b0 = chess.Board(r.fen)
     best, played = chess.Move.from_uci(r.best_move), chess.Move.from_uci(r.played_move)
@@ -76,6 +81,15 @@ def _san_line(fen: str, uci_line: str, limit: int = 6) -> str:
     return " ".join(out)
 
 
+def _engine_line(r) -> str:
+    """The long engine line (pv_long, all stored plies (up to 16) - needed to judge perpetual / stalemate / K+P
+    cases) when the data has it, otherwise the short pv_best line."""
+    long_ = getattr(r, "pv_long", "") or ""
+    if isinstance(long_, str) and long_.strip():
+        return _san_line(r.fen, long_, limit=16)
+    return _san_line(r.fen, r.pv_best)
+
+
 def _s(x) -> str:
     """Printable value: '-' for empty / NaN, integers without '.0'."""
     if x is None or (isinstance(x, float) and pd.isna(x)) or x == "":
@@ -99,9 +113,10 @@ def _position_cell(r, kind: str, tactic: str, k: int, size: int) -> list:
         "",
         _board_html(r, kind, size, k),
         "",
-        f"- best move **{best}**, played **{played}**; engine line: `{_san_line(r.fen, r.pv_best)}`",
+        f"- best move **{best}**, played **{played}**; engine line: `{_engine_line(r)}`",
         f"- labels: missed = `{r.missed_tactics or '-'}`, allowed = `{r.allowed_tactics or '-'}`"
         f", owner = `{_s(getattr(r, 'tactic_owner', ''))}`, length = `{_s(getattr(r, 'tactic_length', ''))}`",
+        f"- sub-types: missed = `{_s(getattr(r, 'missed_kinds', ''))}`, allowed = `{_s(getattr(r, 'allowed_kinds', ''))}`",
         f"- FEN: `{r.fen}`",
     ]
     # the notes live in their OWN small cell, so nobody has to edit the cell with the base64 boards
